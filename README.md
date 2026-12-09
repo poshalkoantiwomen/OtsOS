@@ -55,7 +55,7 @@ The live system will keep changes after reboot.
 3. Login as root
 4. Run `ots-installer`
 
-If you need WiFi or video firmware use:
+If you need Wi-Fi or video firmware use:
 
     apk add linux-firmware
 
