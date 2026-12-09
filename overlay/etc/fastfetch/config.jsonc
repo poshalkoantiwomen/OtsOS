@@ -1,0 +1,26 @@
+{
+    "logo": {
+        "type": "file",
+        "source": "/etc/ots/logo.txt",
+        "padding": { "top": 0, "left": 0, "right": 2 }
+    },
+    "display": {
+        "separator": "  "
+    },
+    "modules": [
+        "title",
+        "os",
+        "host",
+        "kernel",
+        "uptime",
+        "packages",
+        "shell",
+        "wm",
+        "cpu",
+        "memory",
+        "disk",
+        "localip",
+        "break",
+        "colors"
+    ]
+}

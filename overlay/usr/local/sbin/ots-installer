@@ -1,0 +1,365 @@
+#!/bin/sh
+esc=$(printf '\033')
+rst=$(printf '\033[0m')
+bold=$(printf '\033[1m')
+dim=$(printf '\033[2m')
+rev=$(printf '\033[7m')
+teal=$(printf '\033[96m')
+white=$(printf '\033[97m')
+grey=$(printf '\033[90m')
+red=$(printf '\033[91m')
+sel="$rev$bold"
+bs=$(printf '\177')
+nl='
+'
+
+cleanup() {
+    [ -n "${saved:-}" ] && stty "$saved" 2>/dev/null
+    printf '%s\033[?25h' "$rst"
+    clear 2>/dev/null
+}
+trap cleanup EXIT INT TERM
+
+if [ ! -t 0 ]; then
+    echo "ots-installer: needs a terminal" >&2
+    exit 1
+fi
+saved=$(stty -g)
+stty -echo -icanon min 1 time 0
+printf '\033[?25h'
+
+termsize() {
+    local sz r c
+    sz=$(stty size 2>/dev/null)
+    r=${sz% *}
+    c=${sz#* }
+    case "$r" in ''|*[!0-9]*) r=24 ;; esac
+    case "$c" in ''|*[!0-9]*) c=80 ;; esac
+    [ "$r" -ge 12 ] || r=24
+    [ "$c" -ge 40 ] || c=80
+    rows=$r
+    cols=$c
+    w=$((cols - 8))
+    [ "$w" -gt 72 ] && w=72
+    [ "$w" -lt 36 ] && w=36
+    indent=$(((cols - w) / 2))
+    [ "$indent" -lt 0 ] && indent=0
+}
+termsize
+
+clearscreen() { printf '\033[2J\033[H'; }
+blank() { printf '\n'; }
+row() { printf '%*s%s\n' "$indent" '' "$1"; }
+
+rule() {
+    local line
+    line=$(printf '%*s' "$w" '' | tr ' ' '=')
+    printf '%*s%s%s%s\n' "$indent" '' "$teal" "$line" "$rst"
+}
+
+center() {
+    local text=$2 len pad
+    len=${#text}
+    pad=$(((w - len) / 2))
+    [ "$pad" -lt 0 ] && pad=0
+    printf '%*s%*s%s%s%s\n' "$indent" '' "$pad" '' "$1" "$text" "$rst"
+}
+
+header() {
+    termsize
+    clearscreen
+    blank
+    center "$bold$teal" "O t s O S"
+    center "$grey" "0.1  -  installer"
+    blank
+    [ "$1" != "-" ] && center "$teal" "[ $1 ]"
+    center "$white$bold" "$2"
+    rule
+    blank
+}
+
+footer() {
+    blank
+    rule
+    center "$grey" "$1"
+}
+
+readkey() {
+    key=""
+    IFS= read -rn1 key
+    if [ "$key" = "$esc" ]; then
+        local rest=""
+        IFS= read -rn2 -t 0.05 rest || true
+        key="ESC$rest"
+    fi
+    [ "$key" = "$nl" ] && key=""
+    [ "$key" = "$(printf '\r')" ] && key=""
+}
+
+readline() {
+    local buf=$1 ch mask=$2
+    [ -n "$buf" ] && printf '%s' "$buf"
+    while :; do
+        IFS= read -rn1 ch
+        case "$ch" in
+            ""|"$nl"|"$(printf '\r')") break ;;
+            "$bs"|"$(printf '\b')")
+                [ -n "$buf" ] && { buf=${buf%?}; printf '\b \b'; } ;;
+            "$(printf '\025')")
+                while [ -n "$buf" ]; do printf '\b \b'; buf=${buf%?}; done ;;
+            "$(printf '\003')")
+                printf '\n'; reply=""; return 1 ;;
+            *)
+                buf="$buf$ch"
+                printf '%s' "${mask:-$ch}" ;;
+        esac
+    done
+    printf '\n'
+    reply=$buf
+}
+
+menu() {
+    local step=$1 title=$2 hint=$3
+    shift 3
+    local n=$# pos=0 i item
+    while :; do
+        header "$step" "$title"
+        i=0
+        for item in "$@"; do
+            if [ "$i" -eq "$pos" ]; then
+                printf '%*s%s%-*.*s%s\n' "$indent" '' "$sel" "$w" "$w" "  > $item" "$rst"
+            else
+                printf '%*s%-*.*s\n' "$indent" '' "$w" "$w" "    $item"
+            fi
+            i=$((i + 1))
+        done
+        footer "$hint"
+        readkey
+        case "$key" in
+            ESC\[A|k) pos=$(((pos + n - 1) % n)) ;;
+            ESC\[B|j) pos=$(((pos + 1) % n)) ;;
+            ""|ESC\[C) break ;;
+            ESC) menuidx=-1; return 1 ;;
+            [1-9]) [ "$key" -le "$n" ] && pos=$((key - 1)) ;;
+        esac
+    done
+    menuidx=$pos
+}
+
+inputscreen() {
+    header "$1" "$2"
+    center "$teal" "$4"
+    blank
+    printf '%*s%s> %s' "$indent" '' "$white" "$rst"
+    readline "$5"
+    footer "$3"
+}
+
+passwordscreen() {
+    header "$1" "$2"
+    center "$teal" "$4"
+    blank
+    printf '%*s%s> %s' "$indent" '' "$white" "$rst"
+    readline "" "*"
+    footer "$3"
+}
+
+togglescreen() {
+    local val=$5
+    while :; do
+        header "$1" "$2"
+        center "$teal" "$4"
+        blank
+        if [ "$val" = y ]; then
+            printf '%*s%s  YES  %s  %s   NO  %s\n' "$indent" '' "$sel" "$rst" "$dim" "$rst"
+        else
+            printf '%*s%s  YES  %s  %s   NO  %s\n' "$indent" '' "$dim" "$rst" "$sel" "$rst"
+        fi
+        footer "$3"
+        readkey
+        case "$key" in
+            y|Y) val=y ;;
+            n|N) val=n ;;
+            "") break ;;
+            ESC) reply=""; return 1 ;;
+        esac
+    done
+    [ "$val" = y ] && reply=yes || reply=no
+}
+
+msgscreen() {
+    header "$1" "$2"
+    printf '%s\n' "$4" | while IFS= read -r line; do
+        center "$white" "$line"
+    done
+    footer "$3"
+    readkey
+}
+
+disklist() {
+    local d name sectors bytes size model
+    for d in /sys/block/*; do
+        name=${d##*/}
+        case "$name" in
+            sd*|hd*|nvme*|mmcblk*) ;;
+            *) continue ;;
+        esac
+        [ -r "$d/size" ] || continue
+        sectors=$(cat "$d/size" 2>/dev/null)
+        case "$sectors" in ''|*[!0-9]*) continue ;; esac
+        [ "$sectors" -gt 0 ] || continue
+        [ "$(cat "$d/ro" 2>/dev/null)" = 1 ] && continue
+        bytes=$((sectors * 512))
+        size=$(awk -v b="$bytes" 'BEGIN {
+            split("B KiB MiB GiB TiB", u, " ")
+            i = 1
+            while (b >= 1024 && i < 5) { b /= 1024; i++ }
+            if (i == 1) printf "%.0f%s", b, u[i]
+            else printf "%.1f%s", b, u[i]
+        }')
+        model=$(cat "$d/device/model" 2>/dev/null | tr '|' '/' | tr -s '[:space:]' ' ')
+        model=${model# }
+        model=${model% }
+        [ -n "$model" ] || model=disk
+        printf '/dev/%s|%s|%s\n' "$name" "$size" "$model"
+    done
+}
+
+installwizard() {
+    local disks disk size model i n host user pass pass2 desktop autostart fw mode tz rc d s m
+    disks=$(disklist)
+    if [ -z "$disks" ]; then
+        msgscreen "1/6" "target disk" "enter - back" "No disks found. Attach a disk."
+        return
+    fi
+    set --
+    while IFS='|' read -r d s m; do
+        [ -n "$d" ] && set -- "$@" "$d   $s   $m"
+    done <<EOF
+$disks
+EOF
+    n=$#
+    menu "1/6" "target disk" "up/down move   enter select   esc back" "$@" || return
+    i=$((menuidx + 1))
+    disk=$(printf '%s\n' "$disks" | sed -n "${i}p" | cut -d'|' -f1)
+    size=$(printf '%s\n' "$disks" | sed -n "${i}p" | cut -d'|' -f2)
+    model=$(printf '%s\n' "$disks" | sed -n "${i}p" | cut -d'|' -f3)
+
+    togglescreen "1/6" "target disk" "y/n   enter confirm   esc back" \
+        "Erase $disk ($size $model) and install OtsOS?" n || return
+    [ "$reply" = yes ] || return
+
+    inputscreen "2/6" "identity" "enter next   esc back" "Hostname" "otsos"
+    host=$reply
+    [ -n "$host" ] || host=otsos
+
+    while :; do
+        inputscreen "2/6" "identity" "enter next   esc back" "Username (no default)" ""
+        user=$reply
+        [ -n "$user" ] && break
+        msgscreen "2/6" "identity" "enter - retry" "Username cannot be empty."
+    done
+
+    while :; do
+        passwordscreen "2/6" "identity" "enter next   esc back" "Password for $user and root"
+        pass=$reply
+        [ -n "$pass" ] || continue
+        passwordscreen "2/6" "identity" "enter next   esc back" "Repeat password"
+        pass2=$reply
+        [ "$pass" = "$pass2" ] && break
+        msgscreen "2/6" "identity" "enter - retry" "Passwords do not match."
+    done
+
+    inputscreen "3/6" "region" "enter next   esc back" "Timezone (UTC, Europe/Moscow, ...)" "UTC"
+    tz=$reply
+    [ -n "$tz" ] || tz=UTC
+
+    togglescreen "4/6" "options" "y/n   enter confirm   esc back" \
+        "Install the lightweight desktop (X + JWM)?" y || return
+    desktop=$reply
+
+    autostart=no
+    if [ "$desktop" = yes ]; then
+        togglescreen "4/6" "options" "y/n   enter confirm   esc back" \
+            "Start the desktop automatically on boot?" y || return
+        autostart=$reply
+    fi
+
+    fw=bios
+    [ -d /sys/firmware/efi ] && fw=uefi
+    togglescreen "4/6" "options" "y/n   enter confirm   esc back" \
+        "Firmware is $fw - install for $fw?" y || return
+    [ "$reply" = yes ] || fw=bios
+    mode=""
+    [ "$fw" = uefi ] && mode="--uefi"
+
+    while :; do
+        header "5/6" "confirm"
+        row "  Disk       $disk  ($size)"
+        row "  Hostname   $host"
+        row "  User       $user"
+        row "  Password   ********"
+        row "  Timezone   $tz"
+        row "  Desktop    $desktop"
+        row "  Autostart  $autostart"
+        row "  Firmware   $fw"
+        blank
+        center "$red$bold" "All data on $disk will be erased."
+        footer "enter install   esc back"
+        readkey
+        case "$key" in
+            ""|ESC\[C) break ;;
+            ESC) return ;;
+        esac
+    done
+
+    clearscreen
+    blank
+    center "$bold$teal" "Installing OtsOS to $disk"
+    rule
+    blank
+    stty "$saved"
+    ots install --disk "$disk" --yes --hostname "$host" --user "$user" \
+        --password "$pass" --desktop "$desktop" --autostart "$autostart" \
+        --timezone "$tz" $mode
+    rc=$?
+    stty -echo -icanon min 1 time 0
+    blank
+    if [ "$rc" -eq 0 ]; then
+        while :; do
+            menu "6/6" "finished" "up/down move   enter select" \
+                "Reboot now" "Shut down" "Quit"
+            case "$menuidx" in
+                0) clear; stty "$saved"; exec reboot ;;
+                1) clear; stty "$saved"; exec poweroff ;;
+                2) exit 0 ;;
+            esac
+        done
+    else
+        msgscreen "6/6" "failed" "enter - continue" "Installation failed (see output above)."
+    fi
+}
+
+requireroot() {
+    [ "$(id -u)" = 0 ] && return 0
+    msgscreen "-" "permission" "enter - back" "This action needs root. Run: doas ots-installer"
+    return 1
+}
+
+mainmenu() {
+    while :; do
+        menu "-" "installer" "up/down move   enter select   1-4 jump" \
+            "Install OtsOS to disk" \
+            "Reboot" \
+            "Shut down" \
+            "Quit"
+        case "$menuidx" in
+            0) requireroot && installwizard ;;
+            1) clearscreen; stty "$saved"; printf '%s\033[?25h' "$rst"; exec reboot ;;
+            2) clearscreen; stty "$saved"; printf '%s\033[?25h' "$rst"; exec poweroff ;;
+            3) exit 0 ;;
+        esac
+    done
+}
+
+mainmenu

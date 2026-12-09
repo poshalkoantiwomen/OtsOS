@@ -1,0 +1,5 @@
+#!/bin/sh
+export PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+export HOME=/root
+cd /root || exit 1
+exec startx -- :0 vt1

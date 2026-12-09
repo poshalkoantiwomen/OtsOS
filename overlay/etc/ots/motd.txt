@@ -1,0 +1,5 @@
+                O t s O S   0.1
+
+  Config:   /etc/ots/system.conf     Apply:  ots apply
+  Status:   ots status              Info:   ots info
+  Desktop:  startx (JWM)            Setup:  ots-installer

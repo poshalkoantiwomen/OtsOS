@@ -1,0 +1,87 @@
+<?xml version="1.0"?>
+<!-- OtsOS default JWM configuration -->
+<JWM>
+    <Desktops width="2" height="1"/>
+    <DoubleClickSpeed>400</DoubleClickSpeed>
+    <DoubleClickDelta>2</DoubleClickDelta>
+
+    <RootMenu onroot="3" height="26">
+        <Program label="Terminal" icon="xterm">xterm</Program>
+        <Menu label="OtsOS">
+            <Program label="System status">xterm -e /usr/local/bin/ots status</Program>
+            <Program label="Edit config">xterm -e /usr/local/bin/ots edit</Program>
+            <Program label="Apply config">xterm -e /usr/local/bin/ots apply</Program>
+            <Program label="Installer">xterm -e /usr/local/sbin/ots-installer</Program>
+            <Separator/>
+            <Restart label="Restart JWM"/>
+            <Exit label="Exit"/>
+        </Menu>
+        <Separator/>
+    </RootMenu>
+
+    <Tray x="0" y="-1" height="26" autohide="off">
+        <TrayButton label="OtsOS" popup="root:3">root:3</TrayButton>
+        <TaskList maxwidth="512"/>
+        <Dock/>
+        <Clock format="%H:%M"/>
+    </Tray>
+
+    <WindowStyle>
+        <Width>3</Width>
+        <Height>20</Height>
+        <Foreground>#9fb3b8</Foreground>
+        <Background>#132029</Background>
+        <Outline>#1d3a44</Outline>
+        <Font>Terminus-12</Font>
+        <Active>
+            <Foreground>#e6f6f4</Foreground>
+            <Background>#0f5f5a</Background>
+            <Outline>#00d6be</Outline>
+        </Active>
+    </WindowStyle>
+
+    <TaskListStyle>
+        <Font>Terminus-12</Font>
+        <Active>
+            <Foreground>#04121a</Foreground>
+            <Background>#00d6be</Background>
+        </Active>
+        <Foreground>#c9d8dc</Foreground>
+        <Background>#132029</Background>
+    </TaskListStyle>
+
+    <TrayStyle>
+        <Foreground>#00d6be</Foreground>
+        <Background>#0b1220</Background>
+        <Outline>#132029</Outline>
+        <Font>Terminus-12</Font>
+    </TrayStyle>
+
+    <ClockStyle>
+        <Foreground>#00d6be</Foreground>
+        <Background>#0b1220</Background>
+        <Font>Terminus-12</Font>
+    </ClockStyle>
+
+    <MenuStyle>
+        <Foreground>#dbe9ec</Foreground>
+        <Background>#0b1220</Background>
+        <Outline>#00d6be</Outline>
+        <Font>Terminus-12</Font>
+        <Active>
+            <Foreground>#04121a</Foreground>
+            <Background>#00d6be</Background>
+        </Active>
+    </MenuStyle>
+
+    <PopupStyle>
+        <Foreground>#dbe9ec</Foreground>
+        <Background>#0b1220</Background>
+        <Outline>#00d6be</Outline>
+        <Font>Terminus-12</Font>
+    </PopupStyle>
+
+    <Key key="F1">exec:xterm</Key>
+    <Key mask="A" key="t">exec:xterm</Key>
+    <Key mask="A" key="q">exit</Key>
+</JWM>

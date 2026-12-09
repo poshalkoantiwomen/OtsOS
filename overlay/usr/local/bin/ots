@@ -1,0 +1,416 @@
+#!/bin/sh
+conf=${OTS_CONF:-/etc/ots/system.conf}
+state=/var/lib/ots
+applied=$state/applied.conf
+md5file=$state/applied.md5
+dry=0
+failed=0
+version="0.1"
+
+if [ -t 1 ] && [ "$TERM" != dumb ]; then
+    teal='\033[38;2;0;214;190m'
+    dim='\033[38;2;120;140;160m'
+    red='\033[38;2;240;90;90m'
+    bold='\033[1m'
+    rst='\033[0m'
+else
+    teal=''; dim=''; red=''; bold=''; rst=''
+fi
+
+say() { printf '%b\n' "$*"; }
+title() { printf '%b\n' "${teal}${bold}== $* ==${rst}"; }
+ok() { printf '%b\n' "  ${teal}[ok]${rst} $*"; }
+warn() { printf '%b\n' "  ${dim}[--]${rst} $*"; }
+err() { printf '%b\n' "  ${red}[!!]${rst} $*"; }
+die() { err "$*"; exit 1; }
+
+needroot() {
+    [ "$(id -u)" = 0 ] || die "this needs root (try: doas $0 $*)"
+}
+
+cfg() {
+    [ -f "$conf" ] || return 0
+    awk -v section="[$1]" -v key="$2" '
+        /^[ \t]*\[/ {
+            line=$0
+            sub(/[ \t]*#.*/, "", line)
+            gsub(/^[ \t]+|[ \t]+$/, "", line)
+            cur=line
+            next
+        }
+        {
+            line=$0
+            sub(/[ \t]*#.*/, "", line)
+            n=index(line, "=")
+            if (n == 0) next
+            k=substr(line, 1, n-1)
+            v=substr(line, n+1)
+            gsub(/^[ \t]+|[ \t]+$/, "", k)
+            gsub(/^[ \t]+|[ \t]+$/, "", v)
+            if (cur == section && k == key) { print v; exit }
+        }' "$conf"
+}
+
+istrue() {
+    case "$1" in
+        yes|true|on|1|YES|TRUE) return 0 ;;
+    esac
+    return 1
+}
+
+asbool() {
+    istrue "$1" && printf true || printf false
+}
+
+run() {
+    local desc=$1
+    shift
+    if [ "$dry" = 1 ]; then
+        printf '  %b[dry]%b %s\n' "$dim" "$rst" "$desc"
+        return 0
+    fi
+    if "$@"; then
+        ok "$desc"
+    else
+        err "$desc"
+        failed=$((failed + 1))
+    fi
+}
+
+runsh() {
+    run "$1" sh -c "$2"
+}
+
+cmdinfo() {
+    title "OtsOS $version"
+    [ -f /etc/os-release ] && . /etc/os-release
+    say "  system : ${PRETTY_NAME:-OtsOS}"
+    say "  base   : Alpine (musl libc)"
+    say "  kernel : $(uname -r) $(uname -m)"
+    say "  host   : $(hostname)"
+    say "  uptime : $(uptime | sed 's/.*up //; s/,.*users.*//')"
+    say "  memory : $(free -m | awk '/Mem:/ {printf "%d MiB total, %d MiB used, %d MiB free", $2, $3, $4}')"
+    say "  disk   : $(df -h / | awk 'NR==2 {printf "%s used of %s (%s)", $3, $2, $5}')"
+    say "  config : $conf"
+}
+
+cmdstatus() {
+    title "OtsOS status"
+    say "  hostname : $(hostname)"
+    say "  kernel   : $(uname -r)"
+    if [ -f "$applied" ]; then
+        say "  applied  : $(stat -c %y "$applied" 2>/dev/null | cut -d. -f1)"
+    else
+        warn "configuration has never been applied"
+    fi
+    if [ -f "$md5file" ] && [ -f "$conf" ]; then
+        now=$(md5sum "$conf" | awk '{print $1}')
+        if [ "$now" = "$(cat "$md5file")" ]; then
+            ok "system matches $conf"
+        else
+            warn "configuration changed since last apply"
+            say "  run: ${teal}ots diff${rst} to see changes, ${teal}ots apply${rst} to apply"
+        fi
+    fi
+    say ""
+    say "  user      : $(cfg user name)"
+    say "  desktop   : $(cfg desktop enabled) ($(cfg desktop wm))"
+    say "  dhcp      : $(cfg network dhcp)"
+}
+
+cmddiff() {
+    [ -f "$applied" ] || die "nothing applied yet"
+    diff -u "$applied" "$conf" && ok "no changes"
+}
+
+cmdedit() {
+    ${EDITOR:-vi} "$conf"
+}
+
+cmdapply() {
+    local v u p g home s
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run|-n) dry=1; shift ;;
+            *) die "unknown option: $1" ;;
+        esac
+    done
+    [ -f "$conf" ] || die "config not found: $conf"
+    needroot
+    title "Applying $conf$([ "$dry" = 1 ] && echo ' (dry-run)')"
+
+    v=$(cfg system hostname)
+    [ -n "$v" ] && runsh "hostname -> $v" "hostname '$v' && printf '%s\n' '$v' > /etc/hostname && printf 'hostname=\"%s\"\n' '$v' > /etc/conf.d/hostname"
+
+    v=$(cfg system timezone)
+    if [ -n "$v" ] && [ -e "/usr/share/zoneinfo/$v" ]; then
+        runsh "timezone -> $v" "ln -sf /usr/share/zoneinfo/'$v' /etc/localtime && printf '%s\n' '$v' > /etc/timezone"
+    fi
+
+    v=$(cfg system keymap)
+    if [ -n "$v" ] && [ -f "/usr/share/keymaps/$v.map.gz" ]; then
+        runsh "keymap -> $v" "zcat /usr/share/keymaps/'$v'.map.gz | loadkmap && printf '%s\n' '$v' > /etc/keymap"
+    fi
+
+    if [ -f /etc/ots/logo.txt ] && [ -f /etc/ots/motd.txt ]; then
+        runsh "update login banner" "cat /etc/ots/logo.txt > /etc/motd && echo >> /etc/motd && cat /etc/ots/motd.txt >> /etc/motd"
+    fi
+
+    v=$(cfg root password)
+    [ -n "$v" ] && runsh "set root password" "printf 'root:%s\n' '$v' | chpasswd"
+
+    u=$(cfg user name)
+    if [ -n "$u" ]; then
+        if ! id "$u" >/dev/null 2>&1; then
+            run "create user $u" adduser -D -s /bin/sh "$u"
+        else
+            warn "user $u already exists"
+        fi
+        p=$(cfg user password)
+        [ -n "$p" ] && runsh "set password for $u" "printf '%s:%s\n' '$u' '$p' | chpasswd"
+        for g in $(cfg user groups | tr ',' ' '); do
+            [ -n "$g" ] && runsh "add $u to group $g" "addgroup '$u' '$g' 2>/dev/null || true"
+        done
+        home=$(awk -F: -v u="$u" '$1 == u {print $6}' /etc/passwd)
+        if [ -n "$home" ] && [ -d "$home" ] && istrue "$(cfg desktop enabled)"; then
+            runsh "desktop session for $u" "cp /etc/skel/.xinitrc '$home/.xinitrc' && chown '$u:$u' '$home/.xinitrc'"
+        fi
+    fi
+
+    if istrue "$(cfg desktop enabled)" && istrue "$(cfg desktop autostart)"; then
+        runsh "autostart desktop on tty1" \
+            "chmod +x /usr/local/bin/ots-graphical 2>/dev/null; \
+             sed -i 's|^tty1::respawn:.*|tty1::respawn:/usr/local/bin/ots-graphical|' /etc/inittab; \
+             grep -q '^tty1::respawn:/usr/local/bin/ots-graphical' /etc/inittab"
+    else
+        runsh "desktop autostart disabled" \
+            "sed -i 's|^tty1::respawn:/usr/local/bin/ots-graphical|tty1::respawn:/sbin/getty 38400 tty1|' /etc/inittab"
+    fi
+
+    if istrue "$(cfg network dhcp)"; then
+        run "enable dhcpcd" rc-update add dhcpcd default
+    fi
+    if istrue "$(cfg network wifi)"; then
+        run "enable iwd (wifi)" rc-update add iwd default
+        say "  ${dim}wifi: run 'iwctl' to connect${rst}"
+    fi
+
+    for s in $(cfg services enable | tr ',' ' '); do
+        [ -n "$s" ] && run "enable service $s" rc-update add "$s" default
+    done
+    for s in $(cfg services disable | tr ',' ' '); do
+        [ -n "$s" ] && run "disable service $s" rc-update del "$s" default
+    done
+
+    v=$(cfg packages install)
+    [ -n "$v" ] && run "install packages: $v" apk add --no-progress $v
+    v=$(cfg packages remove)
+    [ -n "$v" ] && run "remove packages: $v" apk del $v
+
+    if [ "$dry" != 1 ]; then
+        mkdir -p "$state"
+        cp "$conf" "$applied"
+        md5sum "$conf" | awk '{print $1}' > "$md5file"
+    fi
+
+    say ""
+    if [ "$failed" -gt 0 ]; then
+        err "$failed step(s) failed"
+        return 1
+    fi
+    ok "done"
+}
+
+cmdinstall() {
+    local disk="" yes=0 user="" pass="" desktop=yes host=otsos mode=bios tz=UTC autostart=yes
+    local p esp rootpart ruuid euuid
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --disk)     disk=$2; shift 2 ;;
+            --yes)      yes=1; shift ;;
+            --user)     user=$2; shift 2 ;;
+            --password) pass=$2; shift 2 ;;
+            --desktop)  desktop=$2; shift 2 ;;
+            --autostart) autostart=$2; shift 2 ;;
+            --hostname) host=$2; shift 2 ;;
+            --timezone) tz=$2; shift 2 ;;
+            --uefi)     mode=uefi; shift ;;
+            --bios)     mode=bios; shift ;;
+            *) die "unknown option: $1" ;;
+        esac
+    done
+    needroot
+    [ -n "$disk" ] || die "usage: ots install --disk /dev/sdX --password PW [--user NAME] [--yes] [--uefi]"
+    [ -b "$disk" ] || die "not a block device: $disk"
+    grep -qs "^$disk" /proc/mounts && die "$disk is in use"
+    [ -n "$pass" ] || die "set a root password with --password PW"
+
+    if [ "$yes" != 1 ]; then
+        printf 'This will ERASE %s. Type YES to continue: ' "$disk"
+        read -r a
+        [ "$a" = YES ] || die "aborted"
+    fi
+
+    case "$disk" in
+        *[0-9]) p="${disk}p" ;;
+        *)      p="$disk" ;;
+    esac
+
+    title "Installing OtsOS to $disk ($mode)"
+
+    if [ "$mode" = uefi ]; then
+        run "partition table (gpt)" parted -s "$disk" mklabel gpt
+        run "esp partition"         parted -s "$disk" mkpart ESP fat32 1MiB 257MiB
+        run "esp flag"              parted -s "$disk" set 1 esp on
+        run "root partition"        parted -s "$disk" mkpart root ext4 257MiB 100%
+        esp="${p}1"
+        rootpart="${p}2"
+    else
+        run "partition table (mbr)" parted -s "$disk" mklabel msdos
+        run "root partition"        parted -s "$disk" mkpart primary ext4 1MiB 100%
+        run "boot flag"             parted -s "$disk" set 1 boot on
+        rootpart="${p}1"
+    fi
+    sleep 1
+    partprobe "$disk" 2>/dev/null || true
+
+    run "format root ($rootpart)" mkfs.ext4 -F -L OtsOS "$rootpart"
+    if [ "$mode" = uefi ]; then
+        run "format esp ($esp)" mkfs.vfat -F32 -n OTSEFI "$esp"
+    fi
+    mkdir -p /mnt
+    mount "$rootpart" /mnt || die "cannot mount $rootpart"
+    if [ "$mode" = uefi ]; then
+        mkdir -p /mnt/boot/efi
+        mount "$esp" /mnt/boot/efi || die "cannot mount $esp"
+    fi
+
+    say "  copying system..."
+    ( cd / && tar -cf - \
+        --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run \
+        --exclude=./mnt --exclude=./media --exclude=./tmp \
+        --exclude=./lower --exclude=./upper --exclude=./newroot \
+        --exclude=./var/cache/apk --exclude=./var/log . ) | tar -xf - -C /mnt \
+        || die "copy failed"
+    ok "system copied"
+
+    ruuid=$(blkid -s UUID -o value "$rootpart")
+    {
+        echo "UUID=$ruuid  /          ext4   defaults,noatime  0 1"
+        if [ "$mode" = uefi ]; then
+            euuid=$(blkid -s UUID -o value "$esp")
+            echo "UUID=$euuid  /boot/efi  vfat   umask=0077       0 2"
+        fi
+        echo "tmpfs        /tmp       tmpfs  defaults,nosuid,nodev,mode=1777 0 0"
+    } > /mnt/etc/fstab
+
+    cat > /mnt/etc/ots/system.conf <<EOF
+[system]
+hostname = $host
+timezone = $tz
+keymap = us
+
+[root]
+password = $pass
+
+[user]
+name = $user
+password = ${user:+$pass}
+groups = wheel,video,input,audio
+
+[network]
+dhcp = true
+wifi = false
+
+[services]
+enable =
+disable =
+
+[packages]
+install =
+remove =
+
+[desktop]
+enabled = $(asbool "$desktop")
+autostart = $(asbool "$autostart")
+wm = jwm
+EOF
+
+    for d in dev proc sys; do
+        mkdir -p "/mnt/$d"
+        mount --bind "/$d" "/mnt/$d"
+    done
+    mkdir -p /mnt/run /mnt/tmp /mnt/var/log /mnt/var/tmp /mnt/media
+    cp /etc/resolv.conf /mnt/etc/resolv.conf 2>/dev/null || true
+
+    run "apply configuration" \
+        chroot /mnt /bin/sh -c 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; ots apply'
+    run "build initramfs" \
+        chroot /mnt /bin/sh -c 'export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; mkinitfs'
+
+    if [ "$mode" = uefi ]; then
+        run "install grub (uefi)" grub-install --target=x86_64-efi \
+            --efi-directory=/mnt/boot/efi --boot-directory=/mnt/boot \
+            --bootloader-id=OtsOS --recheck
+    else
+        run "install grub (bios)" grub-install --target=i386-pc \
+            --boot-directory=/mnt/boot --recheck "$disk"
+    fi
+    cat > /mnt/boot/grub/grub.cfg <<EOF
+set default=0
+set timeout=5
+
+menuentry "OtsOS 0.1" {
+    linux /boot/vmlinuz-lts root=UUID=$ruuid rw quiet
+    initrd /boot/initramfs-lts
+}
+EOF
+    ok "grub menu written"
+
+    for d in dev proc sys; do umount "/mnt/$d" 2>/dev/null || true; done
+    [ "$mode" = uefi ] && umount /mnt/boot/efi 2>/dev/null
+    umount /mnt 2>/dev/null || true
+
+    say ""
+    if [ "$failed" -gt 0 ]; then
+        err "$failed step(s) failed - check the output above"
+        return 1
+    fi
+    ok "OtsOS installed on $disk. You can reboot now."
+}
+
+cmdhelp() {
+    cat <<EOF
+OtsOS $version - declarative lightweight Linux
+
+usage: ots <command>
+
+  apply [--dry-run]   apply /etc/ots/system.conf
+  status              show current state
+  diff                diff last applied config
+  edit                edit the config
+  info                system information
+  install --disk DEV  install OtsOS to a disk
+        [--yes] [--uefi] [--user NAME] [--password PW]
+        [--desktop yes|no] [--autostart yes|no]
+        [--hostname H] [--timezone TZ]
+  version             print version
+  help                this help
+
+The config lives in $conf
+EOF
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    apply)            cmdapply "$@" ;;
+    status)           cmdstatus ;;
+    diff)             cmddiff ;;
+    edit)             cmdedit ;;
+    info)             cmdinfo ;;
+    install)          cmdinstall "$@" ;;
+    version|--version|-v) say "OtsOS $version" ;;
+    help|--help|-h)   cmdhelp ;;
+    *)                cmdhelp; exit 1 ;;
+esac

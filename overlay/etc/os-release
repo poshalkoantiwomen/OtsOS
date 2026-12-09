@@ -1,0 +1,12 @@
+NAME="OtsOS"
+PRETTY_NAME="OtsOS 0.1"
+ID=otsos
+ID_LIKE=alpine
+BUILD_ID=0.1
+VERSION_ID=0.1
+VERSION="0.1"
+ANSI_COLOR="38;2;0;214;190"
+HOME_URL="https://otsos.local"
+SUPPORT_URL="https://otsos.local/help"
+BUG_REPORT_URL="https://otsos.local/issues"
+LOGO=otsos-logo

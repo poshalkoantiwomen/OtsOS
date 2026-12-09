@@ -1,0 +1,79 @@
+#!/bin/sh
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || mdev -s
+mkdir -p /run /newroot /media /lower /upper
+
+say() { echo "ots-init: $*"; echo "ots-init: $*" >/dev/kmsg 2>/dev/null; }
+
+kver=$(uname -r)
+if [ -f /modules.list ]; then
+    while read -r m; do insmod "/lib/modules/$kver/$m" 2>/dev/null; done < /modules.list
+fi
+
+media=""
+findmedia() {
+    for dev in /dev/sr0 /dev/sr1 /dev/sd* /dev/nvme*n* /dev/mmcblk*; do
+        [ -b "$dev" ] || continue
+        if mount -t iso9660 -o ro "$dev" /media 2>/dev/null; then
+            if [ -f /media/ots/rootfs.squashfs ]; then
+                media=$dev
+                return 0
+            fi
+            umount /media 2>/dev/null
+        fi
+    done
+    return 1
+}
+
+i=0
+while [ "$i" -lt 150 ]; do
+    findmedia && break
+    i=$((i + 1))
+    sleep 0.1
+done
+[ -n "$media" ] || { say "media not found"; exec sh; }
+say "media: $media"
+
+mount -t squashfs -o ro /media/ots/rootfs.squashfs /lower \
+    || { say "squashfs mount failed"; exec sh; }
+
+# keep changes on an ext4 disk labeled OTSPERSIST
+persist=""
+for p in /dev/sd* /dev/nvme*n* /dev/mmcblk*; do
+    [ -b "$p" ] || continue
+    [ "$p" = "$media" ] && continue
+    label=$(blkid -s LABEL -o value "$p" 2>/dev/null)
+    if [ "$label" = OTSPERSIST ]; then
+        if mount -t ext4 "$p" /upper 2>/dev/null; then
+            persist=$p
+            break
+        fi
+    fi
+done
+
+if [ -n "$persist" ]; then
+    mkdir -p /upper/upper /upper/work
+    say "persistent overlay on $persist"
+else
+    mount -t tmpfs -o size=75% tmpfs /upper
+    mkdir -p /upper/upper /upper/work
+    say "live overlay"
+fi
+
+mount -t overlay overlay \
+    -o "lowerdir=/lower,upperdir=/upper/upper,workdir=/upper/work" /newroot \
+    || { say "overlay mount failed"; exec sh; }
+
+mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/run /newroot/media
+mkdir -p /newroot/tmp /newroot/var/tmp
+chmod 1777 /newroot/tmp /newroot/var/tmp
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /dev /newroot/dev
+mount --move /media /newroot/media 2>/dev/null
+
+say "switching to OtsOS"
+exec switch_root /newroot /sbin/init
