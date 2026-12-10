@@ -1,0 +1,10 @@
+#!/bin/sh
+flag=/etc/ots/activate.off
+
+if [ -e "$flag" ]; then
+    rm -f "$flag"
+    /usr/local/bin/activate &
+else
+    touch "$flag"
+    pkill -x activate
+fi

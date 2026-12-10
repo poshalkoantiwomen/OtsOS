@@ -26,10 +26,9 @@ copysources() {
     rm -rf "$dest"
     mkdir -p "$dest"
     for f in build.sh README.md LICENSE THIRD_PARTY.md FILES.md .gitignore \
-             overlay initramfs iso; do
+             overlay initramfs iso src; do
         [ -e "$root/$f" ] && cp -a "$root/$f" "$dest/"
     done
-    printf 'OtsOS source tree\nBuild: ./build.sh all\nLicense: MIT (LICENSE)\n' > "$dest/SOURCE.txt"
 }
 
 fetch() {
@@ -41,6 +40,14 @@ fetch() {
     fi
     printf '%s\n' "$mirror/v$alpinever/main" "$mirror/v$alpinever/community" > "$rootfs/etc/apk/repositories"
     cp /etc/resolv.conf "$rootfs/etc/resolv.conf"
+}
+
+program() {
+    msg "building activate"
+    chroot "$rootfs" /bin/sh -c "$cpath \
+        { apk add --no-progress --scripts=no --virtual .builddeps gcc musl-dev libx11-dev libxext-dev || true; }; \
+        gcc -O2 -o /usr/local/bin/activate /usr/share/otsos/source/src/activate.c -lXext -lX11 && \
+        { apk del --scripts=no .builddeps || true; }" || die "activate build failed"
 }
 
 inner() {
@@ -64,6 +71,7 @@ inner() {
     cp -a "$root/overlay/." "$rootfs/"
     chmod +x "$rootfs/usr/local/bin/ots" \
              "$rootfs/usr/local/bin/ots-graphical" \
+             "$rootfs/usr/local/bin/activatelinux" \
              "$rootfs/usr/local/sbin/ots-installer" \
              "$rootfs/etc/skel/.xinitrc" \
              "$rootfs/root/.xinitrc"
@@ -89,6 +97,8 @@ for s in udev udev-trigger udev-settle hwdrivers devfs dmesg; do rc-update add "
 rc-update del mdev sysinit >/dev/null 2>&1 || true
 rm -rf /var/lib/ots
 EOF
+
+    program
 
     msg "trimming rootfs"
     # add linux-firmware later if real hardware needs it
